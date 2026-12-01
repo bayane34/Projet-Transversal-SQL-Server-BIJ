@@ -50,10 +50,7 @@ HAVING COUNT(e.id_emprunt) = 0;
 
 -- Q3 : Emprunts en retard
 
-SELECT a.nom, a.prenom, o.titre,
-       e.date_echeance,
-       DATEDIFF(CURDATE(), e.date_echeance) AS jours_retard,
-       DATEDIFF(CURDATE(), e.date_echeance) * 0.50 AS penalite_indicative
+SELECT a.nom, a.prenom, o.titre, e.date_echeance, DATEDIFF(CURDATE(), e.date_echeance) AS jours_retard, DATEDIFF(CURDATE(), e.date_echeance) * 0.50 AS penalite_indicative
 FROM Emprunt e
 JOIN Adherent a
     ON e.id_adherent = a.id_adherent
@@ -69,9 +66,7 @@ ORDER BY jours_retard DESC;
 
 -- Q4 : Activite des agences sur une periode
 
-SELECT a.nom_agence,
-       COUNT(DISTINCT ex.id_exemplaire) AS nb_exemplaires,
-       COUNT(DISTINCT e.id_emprunt) AS nb_emprunts
+SELECT a.nom_agence, COUNT(DISTINCT ex.id_exemplaire) AS nb_exemplaires, COUNT(DISTINCT e.id_emprunt) AS nb_emprunts
 FROM Agence a
 LEFT JOIN Exemplaire ex
     ON a.id_agence = ex.id_agence
@@ -85,8 +80,7 @@ ORDER BY nb_emprunts DESC;
 
 -- Q5 : Classement des oeuvres par nombre d'emprunts
 
-SELECT o.titre,
-       COUNT(e.id_emprunt) AS nb_emprunts,
+SELECT o.titre, COUNT(e.id_emprunt) AS nb_emprunts,
        RANK() OVER (
            ORDER BY COUNT(e.id_emprunt) DESC
        ) AS classement
@@ -102,84 +96,55 @@ ORDER BY classement, o.titre;
 
 -- Q6 : File d'attente des reservations
 
-WITH ExemplairesDisponibles AS (
-    SELECT ed.id_oeuvre,
-           COUNT(ex.id_exemplaire) AS nb_disponibles
-    FROM Edition ed
-    JOIN Exemplaire ex
-        ON ed.id_edition = ex.id_edition
-    WHERE ex.statut = 'disponible'
-    GROUP BY ed.id_oeuvre
-)
-SELECT o.titre, a.nom, a.prenom,
-       r.date_reservation,
-       ROW_NUMBER() OVER (
-           PARTITION BY r.id_oeuvre
-           ORDER BY r.date_reservation, r.id_reservation
-       ) AS rang_file,
-       COALESCE(d.nb_disponibles, 0) AS nb_disponibles
+SELECT o.titre, a.nom, a.prenom, r.date_reservation,
+       -- Donner une position a chaque reservation
+       ROW_NUMBER() OVER (PARTITION BY r.id_oeuvre
+       ORDER BY r.date_reservation, r.id_reservation) AS position_file,
+
+       -- Compter les exemplaires disponibles
+       (SELECT COUNT(*)
+        FROM Exemplaire ex
+        JOIN Edition ed
+            ON ex.id_edition = ed.id_edition
+        WHERE ed.id_oeuvre = o.id_oeuvre
+        AND ex.statut = 'disponible') AS disponibles
+
 FROM Reservation r
 JOIN Adherent a
     ON r.id_adherent = a.id_adherent
 JOIN Oeuvre o
     ON r.id_oeuvre = o.id_oeuvre
-LEFT JOIN ExemplairesDisponibles d
-    ON o.id_oeuvre = d.id_oeuvre
 WHERE r.statut = 'en_attente'
-ORDER BY o.titre, rang_file;
+ORDER BY o.titre, position_file;
 
 -- Q7 : Evolution mensuelle des emprunts
 
+-- Compter les emprunts par mois
 WITH EmpruntsMensuels AS (
-    SELECT DATE_FORMAT(date_emprunt, '%Y-%m') AS mois,
-           COUNT(*) AS nb_emprunts
+    SELECT DATE_FORMAT(date_emprunt, '%Y-%m') AS mois, COUNT(*) AS total
     FROM Emprunt
     GROUP BY DATE_FORMAT(date_emprunt, '%Y-%m')
 )
-SELECT mois,
-       nb_emprunts,
-       LAG(nb_emprunts) OVER (
-           ORDER BY mois
-       ) AS mois_precedent,
-       nb_emprunts - LAG(nb_emprunts) OVER (
-           ORDER BY mois
-       ) AS evolution
+
+-- Afficher le mois actuel et le mois precedent
+SELECT mois, total,
+       LAG(total) OVER (ORDER BY mois) AS precedent
 FROM EmpruntsMensuels
 ORDER BY mois;
 
 -- Q8 : Adherents ayant au moins deux retours en retard
 
-SELECT a.nom,
-       a.prenom,
-       c.nom_categorie_ad,
-       COUNT(e.id_emprunt) AS nb_retards,
-       COUNT(DISTINCT o.id_oeuvre) AS nb_oeuvres,
-       SUM(DATEDIFF(e.date_retour, e.date_echeance))
-           AS total_jours_retard
+SELECT a.nom, a.prenom, COUNT(e.id_emprunt) AS retards
 FROM Adherent a
-JOIN Categorie_Adherent c
-    ON a.id_categorie_ad = c.id_categorie_ad
 JOIN Emprunt e
     ON a.id_adherent = e.id_adherent
-JOIN Exemplaire ex
-    ON e.id_exemplaire = ex.id_exemplaire
-JOIN Edition ed
-    ON ex.id_edition = ed.id_edition
-JOIN Oeuvre o
-    ON ed.id_oeuvre = o.id_oeuvre
 WHERE e.date_retour > e.date_echeance
-GROUP BY a.id_adherent, a.nom, a.prenom,
-         c.nom_categorie_ad
-HAVING COUNT(e.id_emprunt) >= 2
-ORDER BY nb_retards DESC, a.nom;
+GROUP BY a.id_adherent, a.nom, a.prenom
+HAVING COUNT(e.id_emprunt) >= 2;
 
 -- Q9 : Detection des incoherences de statut
 
-SELECT ex.id_exemplaire,
-       ex.code_barres,
-       o.titre,
-       ex.statut,
-       COUNT(e.id_emprunt) AS nb_prets_actifs
+SELECT ex.id_exemplaire, ex.code_barres, o.titre, ex.statut, COUNT(e.id_emprunt) AS nb_prets_actifs
 FROM Exemplaire ex
 JOIN Edition ed
     ON ex.id_edition = ed.id_edition
@@ -196,3 +161,24 @@ HAVING
     (ex.statut <> 'emprunte' AND COUNT(e.id_emprunt) > 0)
     OR
     COUNT(e.id_emprunt) > 1;
+
+-- Q10 : Tableau de bord par agence
+
+SELECT a.nom_agence,
+       -- Compter les exemplaires
+       (SELECT COUNT(*)
+        FROM Exemplaire ex
+        WHERE ex.id_agence = a.id_agence) AS exemplaires,
+       -- Compter les exemplaires disponibles
+       (SELECT COUNT(*)
+        FROM Exemplaire ex
+        WHERE ex.id_agence = a.id_agence
+        AND ex.statut = 'disponible') AS disponibles,
+       -- Compter les emprunts
+       (SELECT COUNT(*)
+        FROM Emprunt e
+        JOIN Employe emp
+            ON e.id_employe = emp.id_employe
+        WHERE emp.id_agence = a.id_agence) AS emprunts
+
+FROM Agence a;
