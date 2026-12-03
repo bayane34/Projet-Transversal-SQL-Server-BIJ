@@ -80,7 +80,9 @@ ORDER BY nb_emprunts DESC;
 
 -- Q5 : Classement des oeuvres par nombre d'emprunts
 
-SELECT o.titre, COUNT(e.id_emprunt) AS nb_emprunts,
+SELECT o.titre,
+       COUNT(e.id_emprunt) AS nb_emprunts,
+       COUNT(DISTINCT a.id_adherent) AS nb_lecteurs,
        RANK() OVER (
            ORDER BY COUNT(e.id_emprunt) DESC
        ) AS classement
@@ -91,6 +93,8 @@ LEFT JOIN Exemplaire ex
     ON ed.id_edition = ex.id_edition
 LEFT JOIN Emprunt e
     ON ex.id_exemplaire = e.id_exemplaire
+LEFT JOIN Adherent a
+    ON e.id_adherent = a.id_adherent
 GROUP BY o.id_oeuvre, o.titre
 ORDER BY classement, o.titre;
 
@@ -132,12 +136,21 @@ SELECT mois, total,
 FROM EmpruntsMensuels
 ORDER BY mois;
 
+
 -- Q8 : Adherents ayant au moins deux retours en retard
 
-SELECT a.nom, a.prenom, COUNT(e.id_emprunt) AS retards
+SELECT a.nom, a.prenom,
+       COUNT(e.id_emprunt) AS retards,
+       COUNT(DISTINCT o.id_oeuvre) AS nb_oeuvres
 FROM Adherent a
 JOIN Emprunt e
     ON a.id_adherent = e.id_adherent
+JOIN Exemplaire ex
+    ON e.id_exemplaire = ex.id_exemplaire
+JOIN Edition ed
+    ON ex.id_edition = ed.id_edition
+JOIN Oeuvre o
+    ON ed.id_oeuvre = o.id_oeuvre
 WHERE e.date_retour > e.date_echeance
 GROUP BY a.id_adherent, a.nom, a.prenom
 HAVING COUNT(e.id_emprunt) >= 2;
