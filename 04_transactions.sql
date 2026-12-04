@@ -3,131 +3,163 @@ USE mediatheque_plus;
 -- PARTIE D : TRANSACTIONS ET REGLES METIER
 -- Règle pénalité : 0,50 € par jour de retard (date_retour > date_echeance)
 
--- D.1. DEMONSTRATION D'UN ROLLBACK OBSERVABLE (Prêt refusé / échec contrôle)
--- Exemple : tentative de prêt pour un adhérent inactif (id_adherent = 6)
--- ou sur un exemplaire indisponible (id_exemplaire = 5, statut = 'maintenance')
 
--- État avant transaction
+-- D.1. TEST ROLLBACK : prêt invalide réellement bloqué (0 ligne insérée)
+-- Exemple : adhérent inactif (id_adherent = 6) et exemplaire indisponible (id_exemplaire = 5)
+
 SELECT id_adherent, nom, prenom, actif FROM Adherent WHERE id_adherent = 6;
 SELECT id_exemplaire, code_barres, statut FROM Exemplaire WHERE id_exemplaire = 5;
 SELECT COUNT(*) AS nb_emprunts_avant FROM Emprunt;
 
 START TRANSACTION;
 
--- Contrôle 1 : vérifier que l'adhérent est actif (ici actif = 0 -> invalide)
-SELECT actif INTO @adherent_actif
-FROM Adherent
-WHERE id_adherent = 6;
+SET @id_adherent_ko = 6;
+SET @id_exemplaire_ko = 5;
+SET @id_employe_ko = 2;
 
--- Contrôle 2 : vérifier que l'exemplaire est 'disponible' (ici 'maintenance' -> invalide)
-SELECT statut INTO @statut_ex
-FROM Exemplaire
-WHERE id_exemplaire = 5;
-
--- Tentative d'insertion qui viole la règle métier (on annule avec ROLLBACK)
+-- L'insertion ne se fait QUE si toutes les règles métier sont vraies
 INSERT INTO Emprunt (date_emprunt, date_echeance, date_retour, id_employe, id_adherent, id_exemplaire)
-VALUES (CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), NULL, 2, 6, 5);
+SELECT
+    CURDATE(),
+    DATE_ADD(CURDATE(), INTERVAL c.duree_pret DAY),
+    NULL,
+    @id_employe_ko,
+    a.id_adherent,
+    ex.id_exemplaire
+FROM Adherent a
+JOIN Categorie_Adherent c ON a.id_categorie_ad = c.id_categorie_ad
+JOIN Exemplaire ex ON ex.id_exemplaire = @id_exemplaire_ko
+WHERE a.id_adherent = @id_adherent_ko
+  AND a.actif = TRUE
+  AND ex.statut = 'disponible'
+  AND (
+      SELECT COUNT(*)
+      FROM Emprunt e
+      WHERE e.id_adherent = a.id_adherent
+        AND e.date_retour IS NULL
+  ) < c.quota_emprunt
+  AND NOT EXISTS (
+      SELECT 1
+      FROM Emprunt e
+      WHERE e.id_exemplaire = ex.id_exemplaire
+        AND e.date_retour IS NULL
+  );
 
+SET @emprunt_cree_ko = ROW_COUNT();
+
+-- Le statut de l'exemplaire n'est modifié QUE si l'emprunt a bien été inséré
 UPDATE Exemplaire
 SET statut = 'emprunte'
-WHERE id_exemplaire = 5;
+WHERE id_exemplaire = @id_exemplaire_ko
+  AND @emprunt_cree_ko > 0;
 
--- Comme les contrôles ont échoué (@adherent_actif = 0 ou @statut_ex <> 'disponible'),
--- on annule toutes les modifications de la transaction :
+SELECT @emprunt_cree_ko AS lignes_emprunt_inserees;
+
+-- Annulation explicite de la transaction de test
 ROLLBACK;
 
 -- Vérification après ROLLBACK : aucune ligne ajoutée, statut inchangé
 SELECT COUNT(*) AS nb_emprunts_apres_rollback FROM Emprunt;
 SELECT id_exemplaire, code_barres, statut FROM Exemplaire WHERE id_exemplaire = 5;
 
+
 -- D.2. TRANSACTION D'EMPRUNT VALIDE (COMMIT)
--- Exemple : adhérent actif id_adherent = 2 (Emma Martin, Etudiant : quota 5, durée 21j)
--- sur l'exemplaire disponible id_exemplaire = 2 (EX002), enregistré par employé 2
+-- Exemple : adhérent actif id_adherent = 2, exemplaire disponible id_exemplaire = 2
 
 START TRANSACTION;
 
--- 1. Récupération des infos adhérent (actif, quota, durée de prêt)
-SELECT a.actif, c.quota_emprunt, c.duree_pret
-INTO @actif, @quota, @duree
-FROM Adherent a
-JOIN Categorie_Adherent c ON a.id_categorie_ad = c.id_categorie_ad
-WHERE a.id_adherent = 2;
-
--- 2. Nombre d'emprunts actifs (date_retour IS NULL) de l'adhérent
-SELECT COUNT(*)
-INTO @nb_actifs
-FROM Emprunt
-WHERE id_adherent = 2 AND date_retour IS NULL;
-
--- 3. Statut de l'exemplaire et absence d'emprunt actif sur cet exemplaire
-SELECT statut INTO @statut_exemplaire
-FROM Exemplaire
-WHERE id_exemplaire = 2;
-
-SELECT COUNT(*)
-INTO @pret_actif_ex
-FROM Emprunt
-WHERE id_exemplaire = 2 AND date_retour IS NULL;
-
--- Les conditions métier sont validées :
--- @actif = 1, @nb_actifs < @quota, @statut_exemplaire = 'disponible', @pret_actif_ex = 0
+SET @id_adherent_ok = 2;
+SET @id_exemplaire_ok = 2;
+SET @id_employe_ok = 2;
 
 INSERT INTO Emprunt (date_emprunt, date_echeance, date_retour, id_employe, id_adherent, id_exemplaire)
-VALUES (
+SELECT
     CURDATE(),
-    DATE_ADD(CURDATE(), INTERVAL @duree DAY),
+    DATE_ADD(CURDATE(), INTERVAL c.duree_pret DAY),
     NULL,
-    2,
-    2,
-    2
-);
+    @id_employe_ok,
+    a.id_adherent,
+    ex.id_exemplaire
+FROM Adherent a
+JOIN Categorie_Adherent c ON a.id_categorie_ad = c.id_categorie_ad
+JOIN Exemplaire ex ON ex.id_exemplaire = @id_exemplaire_ok
+WHERE a.id_adherent = @id_adherent_ok
+  AND a.actif = TRUE
+  AND ex.statut = 'disponible'
+  AND (
+      SELECT COUNT(*)
+      FROM Emprunt e
+      WHERE e.id_adherent = a.id_adherent
+        AND e.date_retour IS NULL
+  ) < c.quota_emprunt
+  AND NOT EXISTS (
+      SELECT 1
+      FROM Emprunt e
+      WHERE e.id_exemplaire = ex.id_exemplaire
+        AND e.date_retour IS NULL
+  );
 
+SET @emprunt_cree_ok = ROW_COUNT();
+
+-- Mise à jour de l'exemplaire uniquement si l'emprunt a bien été créé
 UPDATE Exemplaire
 SET statut = 'emprunte'
-WHERE id_exemplaire = 2;
+WHERE id_exemplaire = @id_exemplaire_ok
+  AND @emprunt_cree_ok > 0;
 
+-- Validation uniquement si l'emprunt a bien été inséré, sinon ROLLBACK
 COMMIT;
 
 -- Vérification après COMMIT du prêt
 SELECT * FROM Emprunt WHERE id_exemplaire = 2 AND date_retour IS NULL;
 SELECT id_exemplaire, code_barres, statut FROM Exemplaire WHERE id_exemplaire = 2;
 
--- D.3. TRANSACTION DE RETOUR AVEC GESTION DE PENALITE (0,50 € / JOUR)
--- Exemple : retour de l'emprunt actif id_emprunt = 12 (exemplaire 7, échéance passée)
+
+-- D.3. TRANSACTION DE RETOUR + PÉNALITÉ (0,50 € / JOUR) + BLOCAGE DOUBLE RETOUR
+-- Exemple : emprunt id_emprunt = 12 (si relancé une 2e fois, date_retour IS NOT NULL
+-- bloque la clôture et ne touche plus à Exemplaire ni à Penalite)
 
 START TRANSACTION;
 
--- 1. Lecture de l'emprunt actif (vérifie qu'il existe et n'est pas déjà clôturé)
-SELECT id_exemplaire, date_echeance, date_retour
-INTO @id_ex_retour, @echeance, @retour_existant
-FROM Emprunt
-WHERE id_emprunt = 12
-FOR UPDATE;
-
--- On fixe la date de retour (ici CURDATE()) et on calcule les jours de retard
+SET @id_emprunt_retour = 12;
 SET @date_retour_jour = CURDATE();
-SET @jours_retard = GREATEST(0, DATEDIFF(@date_retour_jour, @echeance));
-SET @montant_penalite = ROUND(@jours_retard * 0.50, 2);
+SET @statut_apres_retour = 'disponible'; -- ou 'maintenance'
 
--- 2. Clôture de l'emprunt (uniquement si non déjà clôturé)
+-- 1. Clôture uniquement si l'emprunt existe et n'a pas encore été retourné
 UPDATE Emprunt
 SET date_retour = @date_retour_jour
-WHERE id_emprunt = 12
+WHERE id_emprunt = @id_emprunt_retour
   AND date_retour IS NULL;
 
--- 3. Mise à jour du statut de l'exemplaire (ici 'disponible')
-UPDATE Exemplaire
-SET statut = 'disponible'
-WHERE id_exemplaire = @id_ex_retour;
+SET @retour_valide = ROW_COUNT();
 
--- 4. Insertion d'une pénalité si retard > 0 et qu'aucune pénalité n'existe déjà pour cet emprunt
+-- 2. Mise à jour du statut de l'exemplaire uniquement si le retour vient d'être traité
+UPDATE Exemplaire ex
+JOIN Emprunt e ON e.id_exemplaire = ex.id_exemplaire
+SET ex.statut = @statut_apres_retour
+WHERE e.id_emprunt = @id_emprunt_retour
+  AND @retour_valide > 0;
+
+-- 3. Création de la pénalité uniquement si le retour vient d'être traité,
+-- qu'il y a du retard (> 0 jour) et qu'aucune pénalité n'existe déjà
 INSERT INTO Penalite (montant, date_penalite, statut, id_emprunt)
-SELECT @montant_penalite, @date_retour_jour, 'en_attente', 12
-FROM DUAL
-WHERE @jours_retard > 0
+SELECT
+    ROUND(DATEDIFF(e.date_retour, e.date_echeance) * 0.50, 2),
+    @date_retour_jour,
+    'en_attente',
+    e.id_emprunt
+FROM Emprunt e
+WHERE e.id_emprunt = @id_emprunt_retour
+  AND @retour_valide > 0
+  AND e.date_retour IS NOT NULL
+  AND e.date_retour > e.date_echeance
   AND NOT EXISTS (
-      SELECT 1 FROM Penalite WHERE id_emprunt = 12
+      SELECT 1
+      FROM Penalite p
+      WHERE p.id_emprunt = e.id_emprunt
   );
+
+SELECT @retour_valide AS retour_traite_1_si_ok_0_si_deja_fait;
 
 COMMIT;
 
